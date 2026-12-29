@@ -40,10 +40,10 @@ done
 command -v brew >/dev/null 2>&1 || { echo "build-app.sh: Homebrew is needed (https://brew.sh)" >&2; exit 1; }
 
 if [ "$install_deps" = yes ]; then
-    # No harfbuzz: it is built below. meson builds it.
+    # No harfbuzz or fdk-aac: both are built below, by meson and cmake.
     brew install autoconf automake libtool autoconf-archive pkgconf \
-        sdl3 taglib freetype openssl@3 curl libogg opus fdk-aac speex \
-        meson dylibbundler
+        sdl3 taglib freetype openssl@3 curl libogg opus speex \
+        meson cmake dylibbundler
 fi
 command -v dylibbundler >/dev/null 2>&1 || { echo "build-app.sh: dylibbundler not found; run with --deps" >&2; exit 1; }
 
@@ -52,36 +52,69 @@ brew_prefix=$(brew --prefix)
 PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix curl)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export PKG_CONFIG_PATH
 
-# HarfBuzz is built here against Homebrew's FreeType alone, not taken from
-# Homebrew. Homebrew's pulls in glib, cairo, X11 and gobject-introspection,
-# none of which PsyMP3 uses, and Homebrew no longer builds bottles for Intel
-# Macs, so there gobject-introspection is built from source, and fails. The
-# build is kept in package/mac/deps and reused while the version stands.
+# Two libraries are built here rather than taken from Homebrew, each into
+# its own prefix in package/mac/deps, which is reused while its version
+# stands:
+#
+# - HarfBuzz, against Homebrew's FreeType alone. Homebrew's pulls in glib,
+#   cairo, X11 and gobject-introspection, none of which PsyMP3 uses, and
+#   Homebrew no longer builds bottles for Intel Macs, so there
+#   gobject-introspection is built from source, and fails.
+# - FDK-AAC, which Homebrew has disabled under its license policy. Same
+#   source as the Flatpak's.
+deps="$pkgdir/deps"
+machine=$(uname -m)
+
+# fetch URL SHA256 DIR: download URL, check it, and unpack it into DIR.
+fetch() {
+    curl -fsSL -o "$3/src.tar" "$1"
+    echo "$2  $3/src.tar" | shasum -a 256 -c -
+    tar -xf "$3/src.tar" -C "$3"
+}
+
+# absolute_ids PREFIX: the libraries are named @rpath/..., which nothing here
+# sets: give them their full paths, which dylibbundler then rewrites into
+# the bundle.
+absolute_ids() {
+    for lib in "$1"/lib/*.dylib; do
+        [ -L "$lib" ] || install_name_tool -id "$1/lib/$(basename "$lib")" "$lib"
+    done
+}
+
 hb_version=15.2.0
-hb_sha256=e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb
-hb_prefix="$pkgdir/deps/harfbuzz-$hb_version-$(uname -m)"
+hb_prefix="$deps/harfbuzz-$hb_version-$machine"
 if [ ! -f "$hb_prefix/lib/pkgconfig/harfbuzz.pc" ]; then
     command -v meson >/dev/null 2>&1 || { echo "build-app.sh: meson not found; run with --deps" >&2; exit 1; }
-    hb_work=$(mktemp -d)
-    curl -fsSL -o "$hb_work/harfbuzz.tar.xz" \
-        "https://github.com/harfbuzz/harfbuzz/releases/download/$hb_version/harfbuzz-$hb_version.tar.xz"
-    echo "$hb_sha256  $hb_work/harfbuzz.tar.xz" | shasum -a 256 -c -
-    tar -xJf "$hb_work/harfbuzz.tar.xz" -C "$hb_work"
-    meson setup "$hb_work/build" "$hb_work/harfbuzz-$hb_version" \
+    work_hb=$(mktemp -d)
+    fetch "https://github.com/harfbuzz/harfbuzz/releases/download/$hb_version/harfbuzz-$hb_version.tar.xz" \
+        e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb "$work_hb"
+    meson setup "$work_hb/build" "$work_hb/harfbuzz-$hb_version" \
         --prefix="$hb_prefix" --libdir=lib --buildtype=release \
         -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled -Dcairo=disabled \
         -Dchafa=disabled -Dicu=disabled -Dintrospection=disabled \
         -Dtests=disabled -Ddocs=disabled -Dutilities=disabled
-    meson compile -C "$hb_work/build"
-    meson install -C "$hb_work/build"
-    # meson names the library @rpath/..., which nothing here sets: give it
-    # its full path, which dylibbundler then rewrites into the bundle.
-    for lib in "$hb_prefix"/lib/libharfbuzz*.dylib; do
-        [ -L "$lib" ] || install_name_tool -id "$hb_prefix/lib/$(basename "$lib")" "$lib"
-    done
-    rm -rf "$hb_work"
+    meson compile -C "$work_hb/build"
+    meson install -C "$work_hb/build"
+    absolute_ids "$hb_prefix"
+    rm -rf "$work_hb"
 fi
-PKG_CONFIG_PATH="$hb_prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
+
+fdk_version=2.0.3
+fdk_prefix="$deps/fdk-aac-$fdk_version-$machine"
+if [ ! -f "$fdk_prefix/lib/pkgconfig/fdk-aac.pc" ]; then
+    command -v cmake >/dev/null 2>&1 || { echo "build-app.sh: cmake not found; run with --deps" >&2; exit 1; }
+    work_fdk=$(mktemp -d)
+    fetch "https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v$fdk_version.tar.gz" \
+        e25671cd96b10bad896aa42ab91a695a9e573395262baed4e4a2ff178d6a3a78 "$work_fdk"
+    cmake -S "$work_fdk/fdk-aac-$fdk_version" -B "$work_fdk/build" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$fdk_prefix" \
+        -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DBUILD_PROGRAMS=OFF
+    cmake --build "$work_fdk/build" -j"$(sysctl -n hw.ncpu)"
+    cmake --install "$work_fdk/build"
+    absolute_ids "$fdk_prefix"
+    rm -rf "$work_fdk"
+fi
+PKG_CONFIG_PATH="$hb_prefix/lib/pkgconfig:$fdk_prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
 
 mkdir -p "$outdir"
 outdir=$(CDPATH= cd -- "$outdir" && pwd)
@@ -143,9 +176,9 @@ dylibbundler -cd -of -b \
     -d "$app/Contents/Frameworks" \
     -p @executable_path/../Frameworks/
 
-# Nothing may still point into Homebrew or the HarfBuzz build: that would
-# load only on this Mac.
-for prefix in "$brew_prefix" "$hb_prefix"; do
+# Nothing may still point into Homebrew or the libraries built above: that
+# would load only on this Mac.
+for prefix in "$brew_prefix" "$hb_prefix" "$fdk_prefix"; do
     if otool -L "$app/Contents/MacOS/psymp3" "$app"/Contents/Frameworks/*.dylib | grep -q "$prefix"; then
         otool -L "$app/Contents/MacOS/psymp3" "$app"/Contents/Frameworks/*.dylib | grep "$prefix" >&2
         echo "build-app.sh: libraries still load from $prefix" >&2
