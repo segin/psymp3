@@ -1339,6 +1339,7 @@ void Player::requestTrackLoad(TagLib::String path) {
     m_cancel_inflight_load = false;
     m_loading_track = true;
     m_preloading_track = false; // A "play now" request cancels any pending preload
+    m_preload_failed = false; // The track about to play may preload its successor
     m_next_stream.reset(); // Clear any existing preloaded stream
     m_next_stream_primed_samples.clear();
     m_next_stream_primed_eof = false;
@@ -1612,6 +1613,7 @@ void Player::handleTrackSeamlessSwapEvent() {
 
     m_next_stream_primed_samples.clear();
     m_next_stream_primed_eof = false;
+    m_preload_failed = false; // The swapped-in track may preload its own successor
 
     // Advance the playlist for the track(s) that just finished
     for (size_t i = 0; i < (m_num_tracks_in_current_stream > 0 ? m_num_tracks_in_current_stream : 1); ++i) {
@@ -2728,6 +2730,7 @@ bool Player::stop(void) {
     m_next_stream.reset();
     m_next_stream_primed_samples.clear();
     m_next_stream_primed_eof = false;
+    m_preload_failed = false;
 
     if (m_lyrics_widget) {
         m_lyrics_widget->clearLyrics();
@@ -3237,7 +3240,7 @@ void Player::updateState(Stream*& current_stream, unsigned long& current_pos_ms,
         // preloading so track-end routes through nextTrack()'s stop logic.
         const bool may_advance = playlist &&
             (m_loop_mode == LoopMode::All || !playlist->advanceWouldWrap(1));
-        if (!m_next_stream && !m_preloading_track && total_len_ms > 0 &&
+        if (!m_next_stream && !m_preloading_track && !m_preload_failed && total_len_ms > 0 &&
             (total_len_ms - current_pos_ms) < 10000 && playlist && may_advance) {
 
             // Look ahead for sequences of short tracks and automatically chain
@@ -7927,7 +7930,18 @@ void Player::handleTrackPreloadSuccessEvent(TrackLoadResult* result) {
 }
 
 void Player::handleTrackPreloadFailureEvent(TrackLoadResult* result) {
-    // Handle preload failure - no seamless transition possible
+    /*
+     * Handle preload failure - no seamless transition possible. Don't retry
+     * for this track: a retry was requested every frame, and each pending one
+     * held off the end-of-track check, so a track whose successor would not
+     * open (a deleted file, a share that is gone) sat at its end forever. The
+     * track now ends normally and nextTrack() skips the unplayable successor.
+     * A failure from a preload a newer load superseded says nothing about
+     * the track playing now.
+     */
+    if (m_preloading_track && !m_loading_track) {
+        m_preload_failed = true;
+    }
     m_preloading_track = false;
     m_next_stream_primed_samples.clear();
     m_next_stream_primed_eof = false;

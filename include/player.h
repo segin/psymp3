@@ -450,6 +450,10 @@ class Player
         std::unique_ptr<Stream> m_next_stream; // Slot for the pre-loaded next track
         std::vector<AudioSample> m_next_stream_primed_samples;
         bool m_next_stream_primed_eof = false;
+        /* Set when preloading the next track failed during the current track,
+           so it is not retried every frame (which held the track at its end
+           forever); cleared when another track starts. Main thread only. */
+        bool m_preload_failed = false;
         size_t m_num_tracks_in_next_stream = 0; // How many playlist entries the next stream represents
         size_t m_num_tracks_in_current_stream = 0; // How many playlist entries the current stream represents
 
