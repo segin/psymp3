@@ -40,12 +40,13 @@ done
 command -v brew >/dev/null 2>&1 || { echo "build-app.sh: Homebrew is needed (https://brew.sh)" >&2; exit 1; }
 
 if [ "$install_deps" = yes ]; then
-    # No harfbuzz or fdk-aac: both are built below, by meson and cmake.
-    # --overwrite: on Intel the runner image already has python.org's
-    # links in /usr/local/bin, so linking meson's Python would fail.
-    brew install --overwrite autoconf automake libtool autoconf-archive pkgconf \
+    # No harfbuzz or fdk-aac: both are built below. Nor meson or cmake,
+    # which come from pip (see build_tools): Homebrew's meson needs its own
+    # Python, which on Intel it builds from source and then cannot link
+    # over the runner image's.
+    brew install autoconf automake libtool autoconf-archive pkgconf \
         sdl3 taglib freetype openssl@3 curl libogg opus speex \
-        meson cmake dylibbundler
+        dylibbundler
 fi
 command -v dylibbundler >/dev/null 2>&1 || { echo "build-app.sh: dylibbundler not found; run with --deps" >&2; exit 1; }
 
@@ -83,10 +84,26 @@ absolute_ids() {
     done
 }
 
+# build_tools: put meson, ninja and cmake on PATH, from a virtualenv in
+# package/mac/deps made with the Python 3 already on this Mac.
+build_tools() {
+    tools="$deps/tools-$machine"
+    if [ ! -x "$tools/bin/cmake" ]; then
+        command -v python3 >/dev/null 2>&1 || { echo "build-app.sh: python3 is needed to build HarfBuzz and FDK-AAC" >&2; exit 1; }
+        rm -rf "$tools"
+        mkdir -p "$deps"
+        python3 -m venv "$tools"
+        "$tools/bin/python" -m pip install --quiet --upgrade pip
+        "$tools/bin/python" -m pip install --quiet meson ninja cmake
+    fi
+    PATH="$tools/bin:$PATH"
+    export PATH
+}
+
 hb_version=15.2.0
 hb_prefix="$deps/harfbuzz-$hb_version-$machine"
 if [ ! -f "$hb_prefix/lib/pkgconfig/harfbuzz.pc" ]; then
-    command -v meson >/dev/null 2>&1 || { echo "build-app.sh: meson not found; run with --deps" >&2; exit 1; }
+    build_tools
     work_hb=$(mktemp -d)
     fetch "https://github.com/harfbuzz/harfbuzz/releases/download/$hb_version/harfbuzz-$hb_version.tar.xz" \
         e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb "$work_hb"
@@ -104,7 +121,7 @@ fi
 fdk_version=2.0.3
 fdk_prefix="$deps/fdk-aac-$fdk_version-$machine"
 if [ ! -f "$fdk_prefix/lib/pkgconfig/fdk-aac.pc" ]; then
-    command -v cmake >/dev/null 2>&1 || { echo "build-app.sh: cmake not found; run with --deps" >&2; exit 1; }
+    build_tools
     work_fdk=$(mktemp -d)
     fetch "https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v$fdk_version.tar.gz" \
         e25671cd96b10bad896aa42ab91a695a9e573395262baed4e4a2ff178d6a3a78 "$work_fdk"
