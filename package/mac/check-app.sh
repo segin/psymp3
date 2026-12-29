@@ -1,6 +1,7 @@
 #!/bin/sh
 # package/mac/check-app.sh - check a PsyMP3.app starts, finds its font in its
-# own Resources, links FDK-AAC from inside the bundle, and quits when asked.
+# own Resources, links FDK-AAC and HarfBuzz from inside the bundle, and quits
+# when asked.
 #
 # Usage: package/mac/check-app.sh PsyMP3.app [ARCH]
 #
@@ -22,6 +23,9 @@ run "$exe" --version
 # AAC needs FDK-AAC, which must load from inside the bundle.
 otool -L "$exe" | grep "@executable_path/../Frameworks/libfdk-aac" \
     || { echo "check-app.sh: FDK-AAC is not loaded from the bundle" >&2; exit 1; }
+# So must HarfBuzz, which build-app.sh builds itself.
+otool -L "$exe" | grep "@executable_path/../Frameworks/libharfbuzz" \
+    || { echo "check-app.sh: HarfBuzz is not loaded from the bundle" >&2; exit 1; }
 
 # Started on SDL's dummy drivers, through --logfile, and stopped with
 # SIGTERM, which SDL turns into a quit: the program then shuts down as from

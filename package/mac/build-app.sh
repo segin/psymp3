@@ -40,9 +40,10 @@ done
 command -v brew >/dev/null 2>&1 || { echo "build-app.sh: Homebrew is needed (https://brew.sh)" >&2; exit 1; }
 
 if [ "$install_deps" = yes ]; then
+    # No harfbuzz: it is built below. meson builds it.
     brew install autoconf automake libtool autoconf-archive pkgconf \
-        sdl3 taglib freetype harfbuzz openssl@3 curl libogg opus fdk-aac speex \
-        dylibbundler
+        sdl3 taglib freetype openssl@3 curl libogg opus fdk-aac speex \
+        meson dylibbundler
 fi
 command -v dylibbundler >/dev/null 2>&1 || { echo "build-app.sh: dylibbundler not found; run with --deps" >&2; exit 1; }
 
@@ -50,6 +51,37 @@ command -v dylibbundler >/dev/null 2>&1 || { echo "build-app.sh: dylibbundler no
 brew_prefix=$(brew --prefix)
 PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix curl)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export PKG_CONFIG_PATH
+
+# HarfBuzz is built here against Homebrew's FreeType alone, not taken from
+# Homebrew. Homebrew's pulls in glib, cairo, X11 and gobject-introspection,
+# none of which PsyMP3 uses, and Homebrew no longer builds bottles for Intel
+# Macs, so there gobject-introspection is built from source, and fails. The
+# build is kept in package/mac/deps and reused while the version stands.
+hb_version=15.2.0
+hb_sha256=e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb
+hb_prefix="$pkgdir/deps/harfbuzz-$hb_version-$(uname -m)"
+if [ ! -f "$hb_prefix/lib/pkgconfig/harfbuzz.pc" ]; then
+    command -v meson >/dev/null 2>&1 || { echo "build-app.sh: meson not found; run with --deps" >&2; exit 1; }
+    hb_work=$(mktemp -d)
+    curl -fsSL -o "$hb_work/harfbuzz.tar.xz" \
+        "https://github.com/harfbuzz/harfbuzz/releases/download/$hb_version/harfbuzz-$hb_version.tar.xz"
+    echo "$hb_sha256  $hb_work/harfbuzz.tar.xz" | shasum -a 256 -c -
+    tar -xJf "$hb_work/harfbuzz.tar.xz" -C "$hb_work"
+    meson setup "$hb_work/build" "$hb_work/harfbuzz-$hb_version" \
+        --prefix="$hb_prefix" --libdir=lib --buildtype=release \
+        -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled -Dcairo=disabled \
+        -Dchafa=disabled -Dicu=disabled -Dintrospection=disabled \
+        -Dtests=disabled -Ddocs=disabled -Dutilities=disabled
+    meson compile -C "$hb_work/build"
+    meson install -C "$hb_work/build"
+    # meson names the library @rpath/..., which nothing here sets: give it
+    # its full path, which dylibbundler then rewrites into the bundle.
+    for lib in "$hb_prefix"/lib/libharfbuzz*.dylib; do
+        [ -L "$lib" ] || install_name_tool -id "$hb_prefix/lib/$(basename "$lib")" "$lib"
+    done
+    rm -rf "$hb_work"
+fi
+PKG_CONFIG_PATH="$hb_prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
 
 mkdir -p "$outdir"
 outdir=$(CDPATH= cd -- "$outdir" && pwd)
@@ -111,12 +143,15 @@ dylibbundler -cd -of -b \
     -d "$app/Contents/Frameworks" \
     -p @executable_path/../Frameworks/
 
-# Nothing may still point into Homebrew: that would load only on this Mac.
-if otool -L "$app/Contents/MacOS/psymp3" "$app"/Contents/Frameworks/*.dylib | grep -q "$brew_prefix"; then
-    otool -L "$app/Contents/MacOS/psymp3" "$app"/Contents/Frameworks/*.dylib | grep "$brew_prefix" >&2
-    echo "build-app.sh: libraries still load from $brew_prefix" >&2
-    exit 1
-fi
+# Nothing may still point into Homebrew or the HarfBuzz build: that would
+# load only on this Mac.
+for prefix in "$brew_prefix" "$hb_prefix"; do
+    if otool -L "$app/Contents/MacOS/psymp3" "$app"/Contents/Frameworks/*.dylib | grep -q "$prefix"; then
+        otool -L "$app/Contents/MacOS/psymp3" "$app"/Contents/Frameworks/*.dylib | grep "$prefix" >&2
+        echo "build-app.sh: libraries still load from $prefix" >&2
+        exit 1
+    fi
+done
 
 # The oldest macOS the bundle can run on is the newest minimum among its
 # binaries (Homebrew builds its bottles for the macOS it runs on).

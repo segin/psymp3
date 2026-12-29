@@ -166,6 +166,7 @@ package/dpkg/out/
 package/rpm/out/
 package/appimage/out/
 package/mac/out/
+package/mac/deps/
 # flatpak-builder: its build directory, the repository it exports to, its
 # cache, and the bundle.
 package/flatpak/build/
