@@ -41,7 +41,9 @@ command -v brew >/dev/null 2>&1 || { echo "build-app.sh: Homebrew is needed (htt
 
 if [ "$install_deps" = yes ]; then
     # No harfbuzz or fdk-aac: both are built below, by meson and cmake.
-    brew install autoconf automake libtool autoconf-archive pkgconf \
+    # --overwrite: on Intel the runner image already has python.org's
+    # links in /usr/local/bin, so linking meson's Python would fail.
+    brew install --overwrite autoconf automake libtool autoconf-archive pkgconf \
         sdl3 taglib freetype openssl@3 curl libogg opus speex \
         meson cmake dylibbundler
 fi
